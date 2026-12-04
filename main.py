@@ -223,16 +223,26 @@ def rank(snapshot):
 
 
 def _resolve_paths(argv):
-    """Work out input/output paths: argv, then /input/*.in -> /output/*.out."""
+    """Work out input/output paths.
+
+    The harness mounts the case at /input/<id>.in and collects the answer
+    from /output/<id>.out, and also sets MAKEFUN_INPUT_DIR and
+    MAKEFUN_OUTPUT_DIR to those directories (in a container they are /input
+    and /output; under grade-local's process driver they are host work
+    directories, and the literal /input and /output do not exist). Explicit
+    argv paths win, then the env vars, then the literal /input and /output.
+    """
     in_path = argv[0] if len(argv) >= 1 else None
     out_path = argv[1] if len(argv) >= 2 else None
-    if in_path is None and os.path.isdir("/input"):
-        ins = sorted(os.listdir("/input"))
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    if in_path is None and os.path.isdir(in_dir):
+        ins = sorted(os.listdir(in_dir))
         if ins:
-            in_path = os.path.join("/input", ins[0])
-    if in_path is not None and out_path is None and "/input/" in in_path:
+            in_path = os.path.join(in_dir, ins[0])
+    if in_path is not None and out_path is None:
         base = os.path.basename(in_path)
-        out_path = os.path.join("/output", base.replace(".in", ".out"))
+        out_path = os.path.join(out_dir, base.replace(".in", ".out"))
     return in_path, out_path
 
 
@@ -242,7 +252,11 @@ def main():
         with open(in_path, "r", encoding="utf-8") as fh:
             snapshot = json.load(fh)
     else:
-        snapshot = json.load(sys.stdin)
+        text = sys.stdin.read()
+        if not text.strip():
+            sys.stderr.write("no snapshot: no input file and stdin is empty\n")
+            raise SystemExit(1)
+        snapshot = json.loads(text)
     ranked = rank(snapshot)
     out = json.dumps({"ranked": ranked})
     if out_path:
