@@ -8,7 +8,7 @@ A breakout forecaster for undervisited Roblox games: given one snapshot of game 
 
 The model is a logistic regression over 15 features — current level, 14-day log-slope of daily visits, favorites share and session length (staying power), and the platform drift of the week — fitted on the 12 public practice snapshots. One-day-spike games are vetoed, new launches are discounted (they are lottery tickets), and a week whose platform drift marks it as a no-breakout week returns an empty list. Deterministic, offline, standard library only, Python 3.13.
 
-Dev result on the 13 public cases with the official checker: 84/100 points (ex1 exact 1.0, all three no-breakout weeks 1.0, 8 of 9 breakout weeks at or above the 0.4 bar).
+Dev result on the 13 public cases with the official checker: 92/100 points (ex1 exact 1.0, all three no-breakout weeks 1.0, 8 of 9 breakout weeks at or above the 0.4 bar; only p04 0.393 just under the bar).
 
 ## Run it
 

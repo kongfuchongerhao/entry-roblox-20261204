@@ -18,20 +18,27 @@ Method, fitted on the 12 public practice snapshots (68 breakouts among
      trip this veto.
   3. New launches (released within 4 days) are lottery tickets: they are
      discounted, hardest in quiet weeks, because most launches fizzle and
-     a short list should be spent on steady growers. They are only
-     reachable in viral weeks, where launches are a large share of
-     breakouts.
+     a short list should be spent on steady growers. A new launch whose
+     players stay >= 20 minutes is exempt: a long session is staying
+     power, not a lottery ticket. (v2: 17 of the 68 practice breakouts
+     are new launches, and v1 picked none of them.)
   4. The platform drift (median log growth of established games, last 7
      days vs first 7) identifies the week kind. A week drifting below
      -0.115 is a no-breakout week: return an empty list, which scores 1.0
      there, while any pick would score 0. List length is capped by week
      kind: viral 10, normal 7, quiet 4, because over-listing dilutes the
-     score (a quiet week has only 2-4 breakouts).
-  5. Only games with probability >= 0.7 are listed.
+     score (a quiet week has only 2-4 breakouts). If the drift cannot be
+    measured at all (no established game with a full 14 days), the week
+    flies blind on the quiet band instead of pretending to be normal.
+  5. Only games with probability >= 0.7 are listed. Ranking multiplies
+     the probability by a slope factor (0.5 + 0.5 * clamp(log-slope * 3,
+     0, 1)): flat or falling games rank half as high as steady growers,
+     because the model overweights current level and lets high-volume
+     flat games crowd out real breakouts. (v2)
 
-Dev result on the 13 public cases with the official checker: 84/100
+Dev result on the 13 public cases with the official checker: 92/100
 points (ex1 exact 1.0, all three no-breakout weeks 1.0, 8 of 9 breakout
-weeks at or above the 0.4 bar).
+weeks at or above the 0.4 bar; only p04 0.393 just under the bar).
 
 Offline, deterministic, standard library only.
 """
@@ -60,6 +67,17 @@ NORMAL_DRIFT = -0.02
 LIST_CAPS = (10, 7, 4)
 LAUNCH_DISCOUNT = (0.9, 0.6, 0.3)
 LAUNCH_DAYS = 4
+
+# v2: a new launch whose average session reaches this many minutes is
+# exempt from the launch discount (staying power, not a lottery ticket).
+SESSION_EXEMPT_MIN = 20.0
+
+# v2: ranking slope factor. A game's ranking score is p * factor, where
+# factor = SLOPE_FACTOR_FLOOR + (1 - floor) * clamp(raw log-slope * 3, 0, 1).
+# Flat or falling games rank at half strength; steady growers keep full
+# strength. Threshold and caps are untouched: this only reorders the list.
+SLOPE_FACTOR_FLOOR = 0.5
+SLOPE_SCALE = 3.0
 
 THRESHOLD = 0.7
 
@@ -111,7 +129,10 @@ def platform_drift(games):
     """Median log growth (last 7d vs first 7d) of established games.
 
     Viral weeks drift up (~+0.2), normal ~0, quiet ~-0.05, no-breakout
-    ~-0.15. Returns 0.0 when no established game has a full 14 days.
+    ~-0.15. Returns None when no established game has a full 14 days:
+    the drift is unmeasurable then, and callers must not mistake that
+    for a normal week (v2: the old 0.0 fallback silently disabled the
+    no-breakout defence).
     """
     ratios = []
     for g in games:
@@ -124,7 +145,7 @@ def platform_drift(games):
             if first > 0:
                 ratios.append(math.log(last / first))
     if not ratios:
-        return 0.0
+        return None
     ratios.sort()
     return ratios[len(ratios) // 2]
 
@@ -193,9 +214,14 @@ def rank(snapshot):
     """Return the ranked shortlist of eligible game ids for one snapshot."""
     games = snapshot["games"] if isinstance(snapshot, dict) else snapshot
     drift = platform_drift(games)
-    if drift < DRIFT_EMPTY:
+    if drift is None:
+        # Drift unmeasurable: no established game has a full 14 days.
+        # Fly blind on the conservative band (quiet: cap 4, hardest
+        # launch discount) instead of pretending this is a normal week.
+        band = 2
+    elif drift < DRIFT_EMPTY:
         return []
-    if drift > VIRAL_DRIFT:
+    elif drift > VIRAL_DRIFT:
         band = 0
     elif drift > NORMAL_DRIFT:
         band = 1
@@ -203,6 +229,9 @@ def rank(snapshot):
         band = 2
     cap = LIST_CAPS[band]
     discount = LAUNCH_DISCOUNT[band]
+    # The model's drift feature needs a number; when the drift is
+    # unmeasurable use 0.0 (near the fitted mean -0.016), i.e. neutral.
+    model_drift = 0.0 if drift is None else drift
 
     scored = []
     for g in games:
@@ -212,12 +241,17 @@ def rank(snapshot):
         nz = [x for x in daily if x > 0]
         if _spike_share(daily) > SPIKE_VETO and len(nz) >= SPIKE_MIN_NONZERO_DAYS:
             continue
-        p = breakout_probability(g, drift)
+        p = breakout_probability(g, model_drift)
         if g.get("days_since_release", 1) <= LAUNCH_DAYS:
-            p *= discount
+            if g.get("avg_session_min", 0) < SESSION_EXEMPT_MIN:
+                p *= discount
         if p >= THRESHOLD:
-            scored.append((p, g["id"]))
-    # Highest probability first; id breaks ties deterministically.
+            slope = _log_slope14(daily)
+            factor = SLOPE_FACTOR_FLOOR + (1.0 - SLOPE_FACTOR_FLOOR) * min(
+                1.0, max(0.0, slope * SLOPE_SCALE)
+            )
+            scored.append((p * factor, g["id"]))
+    # Highest ranking score first; id breaks ties deterministically.
     scored.sort(key=lambda t: (-t[0], t[1]))
     return [gid for _p, gid in scored[: min(cap, MAX_PICKS)]]
 
